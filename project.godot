@@ -1,0 +1,33 @@
+; Godot 4.7.2 外壳工程 —— 只做三件事：
+;   1. 给 iOS 导出模板一个可导出的工程；
+;   2. 启动时把用户拷进 Documents 的 game.pck 挂载起来（scenes/boot.gd）；
+;   3. 把全回想解锁档写进 user://gallery.json。
+
+config_version=5
+
+[application]
+
+config/name="ATWHE"
+config/description="Alien Tenant Wants Horny Energy - iOS 外壳"
+run/main_scene="res://scenes/boot.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+boot_splash/show_image=false
+boot_splash/bg_color=Color(0.06, 0.06, 0.08, 1)
+
+[autoload]
+
+Boot="*res://scenes/boot.gd"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/handheld/orientation=4
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
