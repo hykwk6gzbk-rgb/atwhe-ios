@@ -2,6 +2,9 @@
 ;   1. 给 iOS 导出模板一个可导出的工程；
 ;   2. 启动时把用户拷进 Documents 的 game.pck 挂载起来（scenes/boot.gd）；
 ;   3. 把全回想解锁档写进 user://gallery.json。
+;
+; 注意：这里刻意不写 [autoload]。boot.tscn 就是主场景，
+; 它自己就是启动入口，再挂 autoload 会跑两遍。
 
 config_version=5
 
@@ -14,14 +17,12 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 boot_splash/show_image=false
 boot_splash/bg_color=Color(0.06, 0.06, 0.08, 1)
 
-[autoload]
-
-Boot="*res://scenes/boot.gd"
-
 [display]
 
 window/size/viewport_width=1280
 window/size/viewport_height=720
+window/size/window_width_override=1280
+window/size/window_height_override=720
 window/handheld/orientation=4
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
