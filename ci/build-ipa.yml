@@ -1,11 +1,5 @@
 name: build-ipa
 
-# 这个文件需要放到 .github/workflows/build-ipa.yml 才会被 GitHub 识别。
-# 为什么没直接放：推送 workflow 需要 token 带 workflow 权限。
-# 两个做法（任选）：
-#   A. 网页上新建文件 .github/workflows/build-ipa.yml，把本文件内容粘进去
-#   B. 给我一个带 repo+workflow 权限的 PAT，我来推
-
 on:
   workflow_dispatch:
     inputs:
