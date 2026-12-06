@@ -1,13 +1,13 @@
 extends Node
 ## boot.gd —— iOS 外壳启动器（Godot 4.7.2）
 ##
-## 设计：ipa 里不塞 7.5 GB 的游戏数据。装好后用 Finder「文件共享」把原版 pck
-## 拷进本 App 的 Documents，启动时挂进虚拟文件系统，最后切到游戏主场景。
+## 设计：ipa 里不塞 7.5 GB 游戏数据。装好后用 Finder「文件共享」把原版 pck
+## 拷进本 App 的 Documents，启动时挂进虚拟文件系统，再切到游戏主场景。
 ##
-## 为什么不直接塞进 ipa：ipa 会变成 7.5 GB，GitHub artifact 上限 2 GB、
-## 手机剩余空间、下载时间全部卡死。分开拷只有 20 MB 的包 + 一次文件传输。
+## 为什么不塞进 ipa：ipa 会变成 7.5 GB，GitHub artifact 上限 2 GB、
+## 手机空间、下载时间全卡死。分开只有 20 MB 的包 + 一次文件传输。
 ##
-## 顺便把全回想解锁档写进 user://gallery.json —— 就是原版 1-install.bat 干的事，
+## 全回想解锁档写进 user://gallery.json —— 就是原版 1-install.bat 干的事，
 ## 只是 iOS 上没有 %APPDATA%，让游戏自己写最稳。
 
 const MARKER       := "user://.gallery_mod_version"
@@ -15,7 +15,6 @@ const MOD_VERSION  := "1"
 const DEFAULT_PCK  := "user://game.pck"
 const SCENE_HINT   := "user://main_scene.txt"
 
-## 读不到 project.binary 时按命中率兜底
 const SCENE_FALLBACK := [
 	"res://scenes/main.tscn",
 	"res://main.tscn",
@@ -25,8 +24,7 @@ const SCENE_FALLBACK := [
 ]
 
 func _ready() -> void:
-	# 必须在挂载前读：挂载之后 res:// 会被游戏 pck 覆盖，
-	# mod/gallery.json 就读不到了。
+	# 必须在挂载前读：挂载后 res:// 会被游戏 pck 覆盖，mod/gallery.json 就没了。
 	_inject_gallery()
 
 	var pck := _find_pck()
@@ -43,11 +41,14 @@ func _ready() -> void:
 		return
 	print("boot: 已挂载 ", pck)
 
+	# 顺序很重要：先注册全局类，再补 autoload，最后切场景。
+	# 挂载 pck 不会合并 global_script_class_cache，脚本里的 class_name 会解析不到。
+	_register_global_classes()
+
 	var cfg := _load_pack_settings()
 	_start_autoloads(cfg)
 
-	# autoload 是 call_deferred 挂上去的，先让出一帧再切场景，
-	# 否则游戏脚本 _ready 里访问全局单例可能拿到 null。
+	# autoload 用 call_deferred 挂上去，让出一帧再切，否则游戏的 _ready 拿不到单例。
 	await get_tree().process_frame
 
 	var main_scene := _pick_main_scene(cfg)
@@ -107,6 +108,35 @@ func _find_pck() -> String:
 			return "user://" + f
 	return ""
 
+## --------------------------------------------- 注册 pck 里的 global class
+
+## Godot 的已知限制：运行期 load_resource_pack 只挂资源，不合并
+## global_script_class_cache。结果是游戏脚本里 class_name 定义的类
+## 在别的脚本里引用会报 "Identifier not found"。
+## 这里把 pck 里的 .godot/global_script_class_cache.cfg 读出来，
+## 写回 ProjectSettings 的 _global_script_classes，让后续 load 的脚本能解析。
+func _register_global_classes() -> void:
+	var path := "res://.godot/global_script_class_cache.cfg"
+	if not FileAccess.file_exists(path):
+		print("boot: pck 里没有 global_script_class_cache.cfg，跳过全局类注册")
+		return
+
+	var cfg := ConfigFile.new()
+	if cfg.load(path) != OK:
+		push_warning("boot: global_script_class_cache.cfg 解析失败")
+		return
+	if not cfg.has_section_key("", "list"):
+		push_warning("boot: 缓存文件里没有 list 段")
+		return
+
+	var list: Array = cfg.get_value("", "list", [])
+	if list.is_empty():
+		return
+
+	ProjectSettings.set_setting("_global_script_classes", list)
+	ProjectSettings.set_setting("_global_script_class_icons", {})
+	print("boot: 已注册 ", list.size(), " 个全局类")
+
 ## ------------------------------------------------- 读 pck 里的工程设置
 
 func _load_pack_settings() -> ConfigFile:
@@ -123,8 +153,8 @@ func _load_pack_settings() -> ConfigFile:
 
 ## ------------------------------------------ 把 pck 声明的 autoload 补起来
 
-## load_resource_pack 只挂资源，不会重建 ProjectSettings 的 autoload 表
-## （引擎只在启动时读一次 project.godot），所以这里手动实例化并挂到 /root。
+## 同理：load_resource_pack 不会重建 autoload 表（引擎启动时只读一次
+## project.godot），所以这里手动实例化并挂到 /root。
 func _start_autoloads(cfg: ConfigFile) -> void:
 	if cfg == null or not cfg.has_section("autoload"):
 		return
