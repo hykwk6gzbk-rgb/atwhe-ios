@@ -14,16 +14,29 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
       - name: 环境
         run: |
-          xcodebuild -version
           sw_vers
+          echo "=== 可用 Xcode ==="
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          xcodebuild -version
+          echo "=== 可用 iOS SDK ==="
+          xcodebuild -showsdks 2>/dev/null | grep -i ios || true
           df -h /
+
+      - name: 切到最新 Xcode
+        run: |
+          set -euo pipefail
+          LATEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "选择 $LATEST"
+          sudo xcode-select -s "$LATEST/Contents/Developer" || true
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i "iphoneos" || true
 
       - name: 装 Godot 4.7.2
         run: |
