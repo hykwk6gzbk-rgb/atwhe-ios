@@ -1,0 +1,114 @@
+name: build-ipa
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: Bundle ID
+        default: com.atwhe.ios
+        required: true
+      signed:
+        description: 用 secrets 里的证书签名
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 装 Godot 4.7.2
+        run: |
+          set -euo pipefail
+          curl -L -o /tmp/godot.zip \
+            "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_macos.universal.zip"
+          unzip -q -o /tmp/godot.zip -d /tmp/godot
+          sudo ln -sf "/tmp/godot/Godot.app/Contents/MacOS/Godot" /usr/local/bin/godot
+          godot --version
+
+      - name: 装导出模板
+        run: |
+          set -euo pipefail
+          TPL="$HOME/Library/Application Support/Godot/export_templates/4.7.2.stable"
+          mkdir -p "$TPL"
+          curl -L -o /tmp/tpl.tpz \
+            "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz"
+          cd /tmp && unzip -q -o tpl.tpz && cp -R templates/* "$TPL/"
+          ls "$TPL" | grep -i ios
+
+      - name: 填预设
+        env:
+          BUNDLE_ID: ${{ inputs.bundle_id }}
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+        run: |
+          set -euo pipefail
+          sed -e "s|__BUNDLE_ID__|$BUNDLE_ID|g" \
+              -e "s|__TEAM_ID__|${TEAM_ID:-}|g" \
+              presets/export_presets.cfg > export_presets.cfg
+          rm -rf presets
+          cat export_presets.cfg
+
+      - name: 导出 Xcode 工程
+        run: |
+          set -euo pipefail
+          godot --headless --path . --import 2>&1 | tail -10 || true
+          godot --headless --path . --export-release "ios" "build/ATWHE.xcodeproj" 2>&1 | tail -40
+          test -d build/ATWHE.xcodeproj
+
+      - name: 导入签名材料
+        if: ${{ inputs.signed }}
+        env:
+          BUILD_CERT_P12: ${{ secrets.BUILD_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.CERT_PASSWORD }}
+          PROVISION_B64: ${{ secrets.PROVISION_B64 }}
+        run: |
+          set -euo pipefail
+          echo "$BUILD_CERT_P12" | base64 -d > /tmp/cert.p12
+          echo "$PROVISION_B64" | base64 -d > /tmp/atwhe.mobileprovision
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp /tmp/atwhe.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/"
+          security create-keychain -p pw build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p pw build.keychain
+          security import /tmp/cert.p12 -k build.keychain -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k pw build.keychain
+
+      - name: xcodebuild
+        env:
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+        run: |
+          set -euo pipefail
+          cd build
+          if [ "${{ inputs.signed }}" = "true" ]; then
+            xcodebuild -project ATWHE.xcodeproj -scheme ATWHE -configuration Release \
+              -sdk iphoneos -destination 'generic/platform=iOS' \
+              -archivePath ATWHE.xcarchive \
+              DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Manual archive
+          else
+            xcodebuild -project ATWHE.xcodeproj -scheme ATWHE -configuration Release \
+              -sdk iphoneos -destination 'generic/platform=iOS' \
+              -archivePath ATWHE.xcarchive \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" archive
+          fi
+
+      - name: 封 ipa
+        run: |
+          set -euo pipefail
+          cd build
+          APP=$(find ATWHE.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)
+          echo "APP=$APP"
+          rm -rf stage && mkdir -p stage/Payload
+          cp -R "$APP" stage/Payload/
+          ( cd stage && zip -qry ../ATWHE.ipa Payload )
+          ls -lh ATWHE.ipa
+          shasum -a 256 ATWHE.ipa | tee ATWHE.ipa.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atwhe-ipa
+          path: |
+            build/ATWHE.ipa
+            build/ATWHE.ipa.sha256
+          retention-days: 14
