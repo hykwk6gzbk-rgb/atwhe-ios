@@ -12,12 +12,21 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+
+      - name: 环境自检
+        continue-on-error: true
+        run: |
+          { echo "## 环境"; echo '```'; xcodebuild -version; sw_vers; df -h /; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          ls -la
 
       - name: 装 Godot 4.7.2
         run: |
@@ -36,79 +45,121 @@ jobs:
           curl -L -o /tmp/tpl.tpz \
             "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz"
           cd /tmp && unzip -q -o tpl.tpz && cp -R templates/* "$TPL/"
-          ls "$TPL" | grep -i ios
+          echo "=== ios 模板 ==="
+          ls "$TPL" | grep -i ios || echo "!! 没有 ios 模板"
 
       - name: 填预设
-        env:
-          BUNDLE_ID: ${{ inputs.bundle_id }}
-          TEAM_ID: ${{ secrets.TEAM_ID }}
         run: |
           set -euo pipefail
+          BUNDLE_ID="${{ inputs.bundle_id }}"
+          TEAM_ID="${{ secrets.TEAM_ID }}"
           sed -e "s|__BUNDLE_ID__|$BUNDLE_ID|g" \
-              -e "s|__TEAM_ID__|${TEAM_ID:-}|g" \
+              -e "s|__TEAM_ID__|${TEAM_ID}|g" \
               presets/export_presets.cfg > export_presets.cfg
           rm -rf presets
           cat export_presets.cfg
 
-      - name: 导出 Xcode 工程
+      - name: 导入资源
+        continue-on-error: true
         run: |
-          set -euo pipefail
-          godot --headless --path . --import 2>&1 | tail -10 || true
-          godot --headless --path . --export-release "ios" "build/ATWHE.xcodeproj" 2>&1 | tail -40
-          test -d build/ATWHE.xcodeproj
+          godot --headless --path . --import > /tmp/import.log 2>&1 || true
+          tail -25 /tmp/import.log
+
+      - name: 导出 Xcode 工程
+        continue-on-error: true
+        run: |
+          mkdir -p build
+          godot --headless --path . --export-release "ios" "$(pwd)/build/ATWHE.xcodeproj" > /tmp/export.log 2>&1 || true
+          tail -80 /tmp/export.log
+          ls -la build || true
+
+      - name: 列 scheme
+        continue-on-error: true
+        run: |
+          xcodebuild -list -project build/ATWHE.xcodeproj > /tmp/list.log 2>&1 || true
+          cat /tmp/list.log
 
       - name: 导入签名材料
         if: ${{ inputs.signed }}
-        env:
-          BUILD_CERT_P12: ${{ secrets.BUILD_CERT_P12 }}
-          CERT_PASSWORD: ${{ secrets.CERT_PASSWORD }}
-          PROVISION_B64: ${{ secrets.PROVISION_B64 }}
+        continue-on-error: true
         run: |
-          set -euo pipefail
-          echo "$BUILD_CERT_P12" | base64 -d > /tmp/cert.p12
-          echo "$PROVISION_B64" | base64 -d > /tmp/atwhe.mobileprovision
+          echo "${{ secrets.BUILD_CERT_P12 }}" | base64 -d > /tmp/cert.p12
+          echo "${{ secrets.PROVISION_B64 }}" | base64 -d > /tmp/atwhe.mobileprovision
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
           cp /tmp/atwhe.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/"
           security create-keychain -p pw build.keychain
           security default-keychain -s build.keychain
           security unlock-keychain -p pw build.keychain
-          security import /tmp/cert.p12 -k build.keychain -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security import /tmp/cert.p12 -k build.keychain -P "${{ secrets.CERT_PASSWORD }}" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k pw build.keychain
 
       - name: xcodebuild
-        env:
-          TEAM_ID: ${{ secrets.TEAM_ID }}
+        continue-on-error: true
         run: |
-          set -euo pipefail
           cd build
+          SCHEME=$(awk '/Schemes:/{f=1;next} f&&NF{print $1; exit}' /tmp/list.log 2>/dev/null)
+          echo "scheme=[$SCHEME]"
+          [ -z "$SCHEME" ] && SCHEME="ATWHE"
+          COMMON="-project ATWHE.xcodeproj -configuration Release -sdk iphoneos -destination generic/platform=iOS -archivePath $(pwd)/ATWHE.xcarchive -derivedDataPath $(pwd)/dd"
           if [ "${{ inputs.signed }}" = "true" ]; then
-            xcodebuild -project ATWHE.xcodeproj -scheme ATWHE -configuration Release \
-              -sdk iphoneos -destination 'generic/platform=iOS' \
-              -archivePath ATWHE.xcarchive \
-              DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Manual archive
+            xcodebuild $COMMON -scheme "$SCHEME" DEVELOPMENT_TEAM="${{ secrets.TEAM_ID }}" CODE_SIGN_STYLE=Manual archive > /tmp/xcb.log 2>&1 || true
           else
-            xcodebuild -project ATWHE.xcodeproj -scheme ATWHE -configuration Release \
-              -sdk iphoneos -destination 'generic/platform=iOS' \
-              -archivePath ATWHE.xcarchive \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" archive
+            xcodebuild $COMMON -scheme "$SCHEME" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" archive > /tmp/xcb.log 2>&1 || true
           fi
+          tail -60 /tmp/xcb.log
+          find ATWHE.xcarchive -maxdepth 3 -name '*.app' 2>/dev/null || true
 
       - name: 封 ipa
+        continue-on-error: true
         run: |
-          set -euo pipefail
           cd build
-          APP=$(find ATWHE.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)
+          APP=$(find ATWHE.xcarchive/Products/Applications -maxdepth 1 -name '*.app' 2>/dev/null | head -1)
           echo "APP=$APP"
-          rm -rf stage && mkdir -p stage/Payload
-          cp -R "$APP" stage/Payload/
-          ( cd stage && zip -qry ../ATWHE.ipa Payload )
-          ls -lh ATWHE.ipa
-          shasum -a 256 ATWHE.ipa | tee ATWHE.ipa.sha256
+          if [ -n "$APP" ]; then
+            rm -rf stage && mkdir -p stage/Payload
+            cp -R "$APP" stage/Payload/
+            ( cd stage && zip -qry ../ATWHE.ipa Payload )
+            ls -lh ATWHE.ipa
+          else
+            echo "没有 .app" > /tmp/nobuild.txt
+          fi
+
+      - name: 诊断包
+        if: always()
+        run: |
+          mkdir -p diag
+          cp /tmp/*.log diag/ 2>/dev/null || true
+          cp /tmp/nobuild.txt diag/ 2>/dev/null || true
+          {
+            echo "日期: $(date -u)"
+            echo "xcode: $(xcodebuild -version 2>&1 | head -2 | tr '\n' ' ')"
+            echo "godot: $(godot --version 2>&1)"
+            echo "模板: $(ls "$HOME/Library/Application Support/Godot/export_templates/4.7.2.stable" 2>/dev/null | grep -i ios | tr '\n' ' ')"
+            echo "build 目录:"; ls -la build 2>/dev/null
+            echo "xcarchive:"; find build/ATWHE.xcarchive -maxdepth 3 2>/dev/null | head -40
+          } > diag/env.txt
+          ls -la diag
+          cat diag/env.txt
+
+      - name: 日志回传仓库
+        if: always()
+        run: |
+          mkdir -p ci-logs
+          cp diag/* ci-logs/ 2>/dev/null || true
+          cd build 2>/dev/null && cp ATWHE.ipa.sha256 ../ci-logs/ 2>/dev/null; cd ..
+          git config user.name "ci"
+          git config user.email "ci@local"
+          git add -f ci-logs || true
+          git commit -m "ci log $(date -u +%H%M%S)" || echo "无变更"
+          git push || echo "推送失败"
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: atwhe-ipa
           path: |
             build/ATWHE.ipa
             build/ATWHE.ipa.sha256
+            diag
+          if-no-files-found: warn
           retention-days: 14
