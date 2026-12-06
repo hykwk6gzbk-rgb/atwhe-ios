@@ -14,6 +14,7 @@ config/name="ATWHE"
 config/description="Alien Tenant Wants Horny Energy - iOS 外壳"
 run/main_scene="res://scenes/boot.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
+config/icon="res://icon.svg"
 boot_splash/show_image=false
 boot_splash/bg_color=Color(0.06, 0.06, 0.08, 1)
 
